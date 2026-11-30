@@ -73,6 +73,61 @@ content %}
           {% endif %}
         </div>
 
+        <!-- Campo Tipo do Custo -->
+        <div class="form-group">
+          <label for="tipo" class="block text-sm font-medium text-gray-700"
+            >{{ form.tipo.label }}</label
+          >
+          {{ form.tipo(class_="mt-1 block w-full px-3 py-2 bg-white border
+          border-gray-300 rounded-md shadow-sm focus:outline-none
+          focus:ring-indigo-500 focus:border-indigo-500 sm:text-sm") }}
+          {% if form.tipo.errors %}
+          <div class="text-red-500 text-xs mt-1">
+            {% for error in form.tipo.errors %}
+            <span>{{ error }}</span>
+            {% endfor %}
+          </div>
+          {% endif %}
+        </div>
+
+        <!-- Campo Número de Parcelas -->
+        <div class="form-group" id="campo-total-parcelas">
+          <label
+            for="total_parcelas"
+            class="block text-sm font-medium text-gray-700"
+            >{{ form.total_parcelas.label }}</label
+          >
+          {{ form.total_parcelas(class_="mt-1 block w-full px-3 py-2 bg-white
+          border border-gray-300 rounded-md shadow-sm focus:outline-none
+          focus:ring-indigo-500 focus:border-indigo-500 sm:text-sm",
+          min=1, max=360, placeholder="Ex: 10") }}
+          {% if form.total_parcelas.errors %}
+          <div class="text-red-500 text-xs mt-1">
+            {% for error in form.total_parcelas.errors %}
+            <span>{{ error }}</span>
+            {% endfor %}
+          </div>
+          {% endif %}
+        </div>
+
+        <!-- Campo Mês da Primeira Cobrança -->
+        <div class="form-group">
+          <label for="mes_inicio" class="block text-sm font-medium text-gray-700"
+            >{{ form.mes_inicio.label }}</label
+          >
+          {{ form.mes_inicio(class_="mt-1 block w-full px-3 py-2 bg-white border
+          border-gray-300 rounded-md shadow-sm focus:outline-none
+          focus:ring-indigo-500 focus:border-indigo-500 sm:text-sm",
+          type="month") }}
+          {% if form.mes_inicio.errors %}
+          <div class="text-red-500 text-xs mt-1">
+            {% for error in form.mes_inicio.errors %}
+            <span>{{ error }}</span>
+            {% endfor %}
+          </div>
+          {% endif %}
+        </div>
+
         <!-- Campo Observação -->
         <div class="form-group md:col-span-2">
           <label
@@ -112,4 +167,23 @@ content %}
     </form>
   </div>
 </div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  document.addEventListener("DOMContentLoaded", function () {
+    const tipoCusto = document.getElementById("tipo");
+    const campoParcelas = document.getElementById("campo-total-parcelas");
+
+    function atualizarCamposCusto() {
+      if (!tipoCusto || !campoParcelas) return;
+      campoParcelas.style.display = tipoCusto.value === "parcelado" ? "" : "none";
+    }
+
+    if (tipoCusto) {
+      tipoCusto.addEventListener("change", atualizarCamposCusto);
+      atualizarCamposCusto();
+    }
+  });
+</script>
 {% endblock %}

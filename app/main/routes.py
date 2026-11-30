@@ -410,13 +410,8 @@ def index():
 def custos():
     custo_form = CustoForm()
     if 'submit_custo' in request.form and custo_form.validate_on_submit():
-        novo_custo = Custo(
-            nome=custo_form.nome.data,
-            valor=custo_form.valor.data,
-            dia_vencimento=custo_form.dia_vencimento.data,
-            observacao=custo_form.observacao.data,
-            user_id=current_user.id
-        )
+        novo_custo = Custo(user_id=current_user.id)
+        _aplicar_campos_custo(novo_custo, custo_form)
         db.session.add(novo_custo)
         db.session.commit()
         flash('Custo recorrente adicionado com sucesso!', 'success')
@@ -455,11 +450,12 @@ def edit_definicao_custo(custo_id):
         abort(403)
     
     form = CustoForm(obj=custo)
+    if request.method == 'GET':
+        form.mes_inicio.data = (custo.data_inicio or date.today()).strftime('%Y-%m')
+
     if form.validate_on_submit():
-        custo.nome = form.nome.data
-        custo.valor = form.valor.data
-        custo.dia_vencimento = form.dia_vencimento.data
-        custo.observacao = form.observacao.data
+        _aplicar_campos_custo(custo, form)
+        _remover_registros_fora_periodo(custo)
         db.session.commit()
         flash('Definição de custo atualizada com sucesso!', 'success')
         # CORREÇÃO: Redireciona para a página correta
@@ -474,7 +470,41 @@ def _get_safe_day_for_cost(day):
         return int(day)
     except (ValueError, TypeError):
         return 1
-    
+
+
+def _data_inicio_do_formulario(form, fallback=None):
+    """Converte o campo AAAA-MM do formulário no primeiro dia do mês."""
+    valor = (form.mes_inicio.data or '').strip()
+    if valor:
+        try:
+            ano_str, mes_str = valor.split('-')[:2]
+            return date(int(ano_str), int(mes_str), 1)
+        except (ValueError, TypeError):
+            pass
+    base = fallback or date.today()
+    return base.replace(day=1)
+
+
+def _aplicar_campos_custo(custo, form):
+    custo.nome = form.nome.data
+    custo.valor = form.valor.data
+    custo.dia_vencimento = form.dia_vencimento.data
+    custo.observacao = form.observacao.data
+    custo.tipo = form.tipo.data or 'fixo'
+    custo.total_parcelas = form.total_parcelas.data if custo.tipo == 'parcelado' else None
+    custo.data_inicio = _data_inicio_do_formulario(form, getattr(custo, 'data_inicio', None))
+
+
+def _remover_registros_fora_periodo(custo):
+    """Remove lançamentos automáticos que ficaram fora do prazo do custo."""
+    if not custo.is_parcelado:
+        return
+    for registro in custo.registros.filter_by(pago=False).all():
+        vencimento = registro.data_vencimento
+        if not custo.ativo_em(vencimento.year, vencimento.month):
+            db.session.delete(registro)
+
+
 def _to_float(value_str):
     """Converte string para float, tratando vírgulas e valores vazios."""
     if not value_str or not isinstance(value_str, str):
@@ -639,6 +669,13 @@ def dashboard():
                 extract('month', RegistroCusto.data_vencimento) == month
             ).all()
 
+            # Custos parcelados só existem entre o mês inicial e a última parcela.
+            if not definicao.ativo_em(year, month):
+                for r in registros_no_mes:
+                    if not r.pago:
+                        db.session.delete(r)
+                continue
+
             registro_principal = None
             registros_a_remover = []
             for r in registros_no_mes:
@@ -715,6 +752,16 @@ def dashboard():
 
     # CORREÇÃO DO SALDO ATUAL: Garante que todos os custos (variáveis, abastecimento e fixos pagos) sejam debitados.
     saldo_atual_real = faturamento_bruto_real_mes - custos_variaveis_mes - abastecimentos_mes - custos_fixos_pagos_mes
+
+    # Painel Receita x Despesas: considera todas as despesas previstas do mês (pagas ou não).
+    despesas_total_mes = (
+        float(custos_variaveis_mes or 0.0)
+        + float(abastecimentos_mes or 0.0)
+        + float(custos_fixos_total_mes or 0.0)
+    )
+    cobertura_despesas_mes = float(faturamento_bruto_real_mes or 0.0) - despesas_total_mes
+    valor_faltante_despesas = max(-cobertura_despesas_mes, 0.0)
+    valor_sobra_despesas = max(cobertura_despesas_mes, 0.0)
 
     # --- 4. CÁLCULO DE METAS E PROJEÇÕES (LÓGICA CORRIGIDA) ---
     meta_mensal_configurada = 0
@@ -1075,6 +1122,10 @@ def dashboard():
         extrato_diario=extrato_diario, registros_custos=registros_custos_mes,
         registros_receitas=registros_receitas_mes, liquido_mes_estimado=liquido_mes_estimado,
         custos_fixos_total=custos_fixos_total_mes, current_month=month,
+        despesas_total_mes=despesas_total_mes,
+        cobertura_despesas=cobertura_despesas_mes,
+        valor_faltante_despesas=valor_faltante_despesas,
+        valor_sobra_despesas=valor_sobra_despesas,
         current_year=year, form=CustoForm(), receita_form=ReceitaForm()
     )
 
@@ -1135,11 +1186,8 @@ def cadastro():
             if custo_id:
                 custo_para_editar = Custo.query.get(custo_id)
                 if custo_para_editar and custo_para_editar.user_id == current_user.id:
-                    # CORREÇÃO: Atribui manualmente os dados do formulário ao objeto do BD
-                    custo_para_editar.nome = custo_form.nome.data
-                    custo_para_editar.valor = custo_form.valor.data
-                    custo_para_editar.dia_vencimento = custo_form.dia_vencimento.data
-                    custo_para_editar.observacao = custo_form.observacao.data
+                    _aplicar_campos_custo(custo_para_editar, custo_form)
+                    _remover_registros_fora_periodo(custo_para_editar)
                     db.session.commit()
                     flash('Custo recorrente atualizado com sucesso!', 'success')
                 else:
@@ -1147,13 +1195,8 @@ def cadastro():
             
             # MODO DE CRIAÇÃO: Se nenhum custo_id foi enviado
             else:
-                novo_custo = Custo(
-                    nome=custo_form.nome.data,
-                    valor=custo_form.valor.data,
-                    dia_vencimento=custo_form.dia_vencimento.data,
-                    observacao=custo_form.observacao.data,
-                    user_id=current_user.id
-                )
+                novo_custo = Custo(user_id=current_user.id)
+                _aplicar_campos_custo(novo_custo, custo_form)
                 db.session.add(novo_custo)
                 db.session.commit()
                 flash('Novo custo recorrente adicionado com sucesso!', 'success')

@@ -36,10 +36,35 @@ block content %}
           <div class="col-md-3">
             {{ form.valor.label(class="form-label") }} {{
             form.valor(class="form-control") }}
+            <small class="form-text text-muted">Valor cobrado por mês (parcela).</small>
           </div>
           <div class="col-md-3">
             {{ form.dia_vencimento.label(class="form-label") }} {{
             form.dia_vencimento(class="form-control") }}
+          </div>
+          <div class="col-md-4">
+            {{ form.tipo.label(class="form-label") }} {{
+            form.tipo(class="form-select") }} {% for error in form.tipo.errors
+            %}
+            <div class="text-danger small">{{ error }}</div>
+            {% endfor %}
+          </div>
+          <div class="col-md-4" id="campo-total-parcelas">
+            {{ form.total_parcelas.label(class="form-label") }} {{
+            form.total_parcelas(class="form-control", min=1, max=360,
+            placeholder="Ex: 10") }}
+            <small class="form-text text-muted">Ex.: notebook em 10x.</small>
+            {% for error in form.total_parcelas.errors %}
+            <div class="text-danger small">{{ error }}</div>
+            {% endfor %}
+          </div>
+          <div class="col-md-4">
+            {{ form.mes_inicio.label(class="form-label") }} {{
+            form.mes_inicio(class="form-control", type="month") }}
+            <small class="form-text text-muted">Mês em que o custo começa a valer.</small>
+            {% for error in form.mes_inicio.errors %}
+            <div class="text-danger small">{{ error }}</div>
+            {% endfor %}
           </div>
           <div class="col-md-12">
             {{ form.observacao.label(class="form-label") }} {{
@@ -73,16 +98,33 @@ block content %}
               <th>Nome</th>
               <th>Valor</th>
               <th>Dia do Vencimento</th>
+              <th>Tipo / Período</th>
               <th>Observação</th>
               <th>Ações</th>
             </tr>
           </thead>
           <tbody>
             {% for custo in custos %}
-            <tr>
+            <tr class="{% if not custo.is_active or custo.encerrado %}text-muted{% endif %}">
               <td>{{ custo.nome }}</td>
               <td>{{ format_currency(custo.valor) }}</td>
               <td>{{ custo.dia_vencimento }}</td>
+              <td>
+                {% if custo.is_parcelado %}
+                  <span class="badge bg-info text-dark">Parcelado {{ custo.total_parcelas }}x</span>
+                  <small class="d-block text-muted">
+                    {{ custo.data_inicio.strftime('%m/%Y') if custo.data_inicio else '—' }}
+                    até {{ custo.mes_ultima_parcela.strftime('%m/%Y') if custo.mes_ultima_parcela else '—' }}
+                  </small>
+                  {% if custo.parcela_atual %}
+                    <small class="d-block text-muted">Parcela {{ custo.parcela_atual }}/{{ custo.total_parcelas }}</small>
+                  {% elif custo.encerrado %}
+                    <small class="d-block text-muted">Encerrado</small>
+                  {% endif %}
+                {% else %}
+                  <span class="badge bg-primary">Fixo</span>
+                {% endif %}
+              </td>
               <td>{{ custo.observacao }}</td>
               <td>
                 <a
@@ -108,7 +150,7 @@ block content %}
             </tr>
             {% else %}
             <tr>
-              <td colspan="5" class="text-center">
+              <td colspan="6" class="text-center">
                 Nenhum custo recorrente cadastrado.
               </td>
             </tr>
@@ -119,4 +161,23 @@ block content %}
     </div>
   </div>
 </div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  document.addEventListener("DOMContentLoaded", function () {
+    const tipoCusto = document.getElementById("tipo");
+    const campoParcelas = document.getElementById("campo-total-parcelas");
+
+    function atualizarCamposCusto() {
+      if (!tipoCusto || !campoParcelas) return;
+      campoParcelas.style.display = tipoCusto.value === "parcelado" ? "" : "none";
+    }
+
+    if (tipoCusto) {
+      tipoCusto.addEventListener("change", atualizarCamposCusto);
+      atualizarCamposCusto();
+    }
+  });
+</script>
 {% endblock %}

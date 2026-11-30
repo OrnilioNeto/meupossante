@@ -132,7 +132,9 @@ content %} {% set months = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio',
           >
             R$ {{ "%.2f"|format(saldo_atual_real) }}
           </p>
-          <small class="text-muted">(Faturamento Real - Todos os Custos)</small>
+          <small class="text-muted"
+            >(Faturamento real − variáveis − combustível − fixos pagos)</small
+          >
         </div>
       </div>
     </div>
@@ -165,6 +167,84 @@ content %} {% set months = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio',
           <small class="text-muted"
             >(Faturamento projetado - combustível - variáveis - fixos)</small
           >
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- PAINEL RECEITA X DESPESAS -->
+  <div class="row">
+    <div class="col-12 mb-4">
+      <div
+        class="card shadow-sm border-{% if despesas_total_mes <= 0 %}secondary{% elif cobertura_despesas >= 0 %}success{% else %}danger{% endif %}"
+      >
+        <div
+          class="card-header {% if despesas_total_mes <= 0 %}bg-secondary{% elif cobertura_despesas >= 0 %}bg-success{% else %}bg-danger{% endif %} text-white"
+        >
+          <h5 class="mb-0">Receita x Despesas do Mês</h5>
+        </div>
+        <div class="card-body">
+          <div class="row text-center g-3 align-items-center">
+            <div class="col-md-4">
+              <small class="text-uppercase text-muted d-block">Receita</small>
+              <span class="fs-3 fw-bold text-success">
+                R$ {{ "%.2f"|format(faturamento_bruto_real_mes) }}
+              </span>
+              <small class="d-block text-muted">Faturamento real do mês</small>
+            </div>
+
+            <div class="col-md-4">
+              <small class="text-uppercase text-muted d-block">Despesas</small>
+              <span class="fs-3 fw-bold text-danger">
+                R$ {{ "%.2f"|format(despesas_total_mes) }}
+              </span>
+              <small class="d-block text-muted">
+                Fixos/parcelas R$ {{ "%.2f"|format(custos_fixos_total) }} •
+                Variáveis R$ {{ "%.2f"|format(operacional.custo_variavel_mes) }} •
+                Combustível R$ {{ "%.2f"|format(operacional.custo_combustivel_mes) }}
+              </small>
+            </div>
+
+            <div class="col-md-4">
+              {% if despesas_total_mes <= 0 %}
+              <small class="text-uppercase text-muted d-block">Resultado</small>
+              <span class="fs-3 fw-bold text-muted">R$ 0.00</span>
+              <small class="d-block text-muted">Nenhuma despesa registrada no mês</small>
+              {% elif cobertura_despesas >= 0 %}
+              <small class="text-uppercase text-muted d-block">Sobra</small>
+              <span class="fs-3 fw-bold text-success">
+                + R$ {{ "%.2f"|format(valor_sobra_despesas) }}
+              </span>
+              <small class="d-block text-muted">As despesas do mês estão cobertas</small>
+              {% else %}
+              <small class="text-uppercase text-muted d-block">Falta</small>
+              <span class="fs-3 fw-bold text-danger">
+                R$ {{ "%.2f"|format(valor_faltante_despesas) }}
+              </span>
+              <small class="d-block text-muted">Para fechar as despesas do mês</small>
+              {% endif %}
+            </div>
+          </div>
+
+          <hr class="my-3" />
+
+          {% if despesas_total_mes <= 0 %}
+          <p class="text-center fw-bold mb-1 text-muted">
+            Nenhuma despesa registrada neste mês.
+          </p>
+          {% elif cobertura_despesas >= 0 %}
+          <p class="text-center fw-bold mb-1 text-success">
+            + R$ {{ "%.2f"|format(valor_sobra_despesas) }} de sobra após cobrir as despesas do mês.
+          </p>
+          {% else %}
+          <p class="text-center fw-bold mb-1 text-danger">
+            Faltam R$ {{ "%.2f"|format(valor_faltante_despesas) }} para fechar os custos do mês.
+          </p>
+          {% endif %}
+          <small class="d-block text-center text-muted">
+            Cálculo: receita do mês − custos fixos/parcelas − custos variáveis − combustível.
+            Considera as despesas previstas, pagas ou não.
+          </small>
         </div>
       </div>
     </div>
@@ -613,15 +693,19 @@ content %} {% set months = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio',
         <div class="card-body p-0" style="max-height: 400px; overflow-y: auto">
           <ul class="list-group list-group-flush">
             {% for registro in registros_custos %} {% if
-            registro.custo.is_active %}
+            registro.custo.is_active %} {% set numero_parcela =
+            registro.custo.numero_parcela_em(registro.data_vencimento.year,
+            registro.data_vencimento.month) if registro.custo.is_parcelado else
+            None %}
             <li
               class="list-group-item d-flex justify-content-between align-items-center"
             >
               <div>
                 <span class="fw-bold">{{ registro.custo.nome }}</span>
                 <small class="d-block text-muted"
-                  >Vence: {{ registro.data_vencimento.strftime('%d/%m')
-                  }}</small
+                  >Vence: {{ registro.data_vencimento.strftime('%d/%m') }}{% if
+                  numero_parcela %} • Parcela {{ numero_parcela }}/{{
+                  registro.custo.total_parcelas }}{% endif %}</small
                 >
               </div>
               <div class="text-end">

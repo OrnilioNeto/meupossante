@@ -1,3 +1,4 @@
+from datetime import date, datetime
 from flask_wtf import FlaskForm
 from wtforms import StringField, PasswordField, BooleanField, SubmitField, IntegerField, FloatField, DateField, TextAreaField, SelectField, HiddenField
 from wtforms.validators import DataRequired, Email, EqualTo, ValidationError, NumberRange, Optional
@@ -46,11 +47,43 @@ class InviteForm(FlaskForm):
 
 class CustoForm(FlaskForm):
     nome = StringField('Nome do Custo', validators=[DataRequired()])
-    valor = FloatField('Valor Padrão (R$)', validators=[DataRequired(), NumberRange(min=0)])
+    valor = FloatField('Valor (R$/mês)', validators=[DataRequired(), NumberRange(min=0)])
     dia_vencimento = IntegerField('Dia do Vencimento (1-31)', validators=[DataRequired(), NumberRange(min=1, max=31)])
     alerta_dias = IntegerField('Alerta (dias antes)', default=7, validators=[DataRequired(), NumberRange(min=0)])
+    tipo = SelectField(
+        'Tipo do Custo',
+        choices=[
+            ('fixo', 'Custo Fixo (sem prazo para acabar)'),
+            ('parcelado', 'Parcelado (número de parcelas)'),
+        ],
+        default='fixo',
+        validators=[DataRequired()],
+    )
+    total_parcelas = IntegerField(
+        'Número de Parcelas',
+        validators=[Optional(), NumberRange(min=1, max=360)],
+    )
+    mes_inicio = StringField(
+        'Mês da 1ª Cobrança',
+        default=lambda: date.today().strftime('%Y-%m'),
+        validators=[Optional()],
+    )
     observacao = TextAreaField('Observações', validators=[Optional()])
     submit = SubmitField('Salvar Custo')
+
+    def validate(self, extra_validators=None):
+        if not super().validate(extra_validators=extra_validators):
+            return False
+        if self.tipo.data == 'parcelado' and not self.total_parcelas.data:
+            self.total_parcelas.errors.append('Informe o número de parcelas do custo parcelado.')
+            return False
+        if self.mes_inicio.data:
+            try:
+                datetime.strptime(self.mes_inicio.data.strip(), '%Y-%m')
+            except (ValueError, AttributeError):
+                self.mes_inicio.errors.append('Informe o mês no formato AAAA-MM.')
+                return False
+        return True
 
 class RegistroCustoForm(FlaskForm):
     registro_id = HiddenField('Registro ID', validators=[DataRequired()])

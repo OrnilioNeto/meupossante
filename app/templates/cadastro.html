@@ -260,11 +260,38 @@
           <div class="col-md-3">
             {{ custo_form.valor.label(class="form-label") }}
             {{ custo_form.valor(class="form-control", placeholder="Ex: 150,50") }}
+            <small class="form-text text-muted">Valor cobrado por mês (parcela).</small>
           </div>
 
           <div class="col-md-3">
             {{ custo_form.dia_vencimento.label(class="form-label") }}
             {{ custo_form.dia_vencimento(class="form-control", min=1, max=31) }}
+          </div>
+
+          <div class="col-md-4">
+            {{ custo_form.tipo.label(class="form-label") }}
+            {{ custo_form.tipo(class="form-select") }}
+            {% for error in custo_form.tipo.errors %}
+              <div class="text-danger small">{{ error }}</div>
+            {% endfor %}
+          </div>
+
+          <div class="col-md-4" id="campo-total-parcelas">
+            {{ custo_form.total_parcelas.label(class="form-label") }}
+            {{ custo_form.total_parcelas(class="form-control", min=1, max=360, placeholder="Ex: 10") }}
+            <small class="form-text text-muted">Ex.: notebook em 10x.</small>
+            {% for error in custo_form.total_parcelas.errors %}
+              <div class="text-danger small">{{ error }}</div>
+            {% endfor %}
+          </div>
+
+          <div class="col-md-4">
+            {{ custo_form.mes_inicio.label(class="form-label") }}
+            {{ custo_form.mes_inicio(class="form-control", type="month") }}
+            <small class="form-text text-muted">Mês em que o custo começa a valer.</small>
+            {% for error in custo_form.mes_inicio.errors %}
+              <div class="text-danger small">{{ error }}</div>
+            {% endfor %}
           </div>
 
           <div class="col-md-12">
@@ -294,6 +321,7 @@
             <th>Nome</th>
             <th>Valor</th>
             <th>Vencimento</th>
+            <th>Tipo / Período</th>
             <th class="text-center">Status</th>
             <th>Observação</th>
             <th class="text-center">Ações</th>
@@ -301,14 +329,32 @@
         </thead>
         <tbody>
           {% for custo in custos %}
-            {# Deixa a linha cinza se o custo estiver inativo #}
-            <tr class="{% if not custo.is_active %}text-muted{% endif %}">
+            {# Deixa a linha cinza se o custo estiver inativo ou encerrado #}
+            <tr class="{% if not custo.is_active or custo.encerrado %}text-muted{% endif %}">
               <td class="fw-bold">{{ custo.nome }}</td>
               <td>R$ {{ "%.2f"|format(custo.valor) }}</td>
               <td>Dia {{ custo.dia_vencimento }}</td>
+              <td>
+                {% if custo.is_parcelado %}
+                  <span class="badge bg-info text-dark">Parcelado {{ custo.total_parcelas }}x</span>
+                  <small class="d-block text-muted">
+                    {{ custo.data_inicio.strftime('%m/%Y') if custo.data_inicio else '—' }}
+                    até {{ custo.mes_ultima_parcela.strftime('%m/%Y') if custo.mes_ultima_parcela else '—' }}
+                  </small>
+                  {% if custo.parcela_atual %}
+                    <small class="d-block text-muted">Parcela {{ custo.parcela_atual }}/{{ custo.total_parcelas }}</small>
+                  {% endif %}
+                {% else %}
+                  <span class="badge bg-primary">Fixo</span>
+                {% endif %}
+              </td>
               <td class="text-center">
                 {# Badge para indicar o status #}
-                {% if custo.is_active %}
+                {% if custo.encerrado %}
+                  <span class="badge bg-dark">Encerrado</span>
+                {% elif not custo.iniciado %}
+                  <span class="badge bg-info text-dark">Agendado</span>
+                {% elif custo.is_active %}
                   <span class="badge bg-success">Ativo</span>
                 {% else %}
                   <span class="badge bg-secondary">Inativo</span>
@@ -336,7 +382,7 @@
             </tr>
           {% else %}
             <tr>
-              <td colspan="6" class="text-center">
+              <td colspan="7" class="text-center">
                 Nenhum custo cadastrado.
               </td>
             </tr>
@@ -347,4 +393,23 @@
   </div>
 
 </div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  document.addEventListener("DOMContentLoaded", function () {
+    const tipoCusto = document.getElementById("tipo");
+    const campoParcelas = document.getElementById("campo-total-parcelas");
+
+    function atualizarCamposCusto() {
+      if (!tipoCusto || !campoParcelas) return;
+      campoParcelas.style.display = tipoCusto.value === "parcelado" ? "" : "none";
+    }
+
+    if (tipoCusto) {
+      tipoCusto.addEventListener("change", atualizarCamposCusto);
+      atualizarCamposCusto();
+    }
+  });
+</script>
 {% endblock %}

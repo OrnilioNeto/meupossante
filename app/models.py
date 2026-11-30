@@ -165,7 +165,57 @@ class Custo(db.Model):
     observacao = db.Column(db.Text, nullable=True)
     alerta_dias = db.Column(db.Integer, default=7)
     is_active = db.Column(db.Boolean, default=True, nullable=False)
+    tipo = db.Column(db.String(20), nullable=False, default='fixo')
+    total_parcelas = db.Column(db.Integer, nullable=True)
+    data_inicio = db.Column(db.Date, nullable=False, default=date.today)
     registros = db.relationship('RegistroCusto', backref='custo', lazy='dynamic', cascade="all, delete-orphan")
+
+    @property
+    def is_parcelado(self):
+        return self.tipo == 'parcelado' and (self.total_parcelas or 0) > 0
+
+    def _deslocar_mes(self, meses):
+        base = (self.data_inicio or date.today()).replace(day=1)
+        indice = base.year * 12 + (base.month - 1) + meses
+        return date(indice // 12, indice % 12 + 1, 1)
+
+    @property
+    def mes_ultima_parcela(self):
+        if not self.is_parcelado:
+            return None
+        return self._deslocar_mes(int(self.total_parcelas) - 1)
+
+    def ativo_em(self, ano, mes):
+        referencia = date(ano, mes, 1)
+        inicio = (self.data_inicio or date.today()).replace(day=1)
+        if referencia < inicio:
+            return False
+        ultima = self.mes_ultima_parcela
+        if ultima and referencia > ultima:
+            return False
+        return True
+
+    def numero_parcela_em(self, ano, mes):
+        if not self.is_parcelado or not self.ativo_em(ano, mes):
+            return None
+        inicio = (self.data_inicio or date.today()).replace(day=1)
+        referencia = date(ano, mes, 1)
+        return (referencia.year - inicio.year) * 12 + (referencia.month - inicio.month) + 1
+
+    @property
+    def parcela_atual(self):
+        hoje = date.today()
+        return self.numero_parcela_em(hoje.year, hoje.month)
+
+    @property
+    def iniciado(self):
+        inicio = (self.data_inicio or date.today()).replace(day=1)
+        return inicio <= date.today().replace(day=1)
+
+    @property
+    def encerrado(self):
+        ultima = self.mes_ultima_parcela
+        return bool(ultima and date.today().replace(day=1) > ultima)
 
 class RegistroCusto(db.Model):
     __tablename__ = 'registro_custo'
