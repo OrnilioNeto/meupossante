@@ -186,11 +186,14 @@ content %} {% set months = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio',
         <div class="card-body">
           <div class="row text-center g-3 align-items-center">
             <div class="col-md-4">
-              <small class="text-uppercase text-muted d-block">Receita</small>
+              <small class="text-uppercase text-muted d-block">Receita total</small>
               <span class="fs-3 fw-bold text-success">
-                R$ {{ "%.2f"|format(faturamento_bruto_real_mes) }}
+                R$ {{ "%.2f"|format(receita_total_mes) }}
               </span>
-              <small class="d-block text-muted">Faturamento real do mês</small>
+              <small class="d-block text-muted">
+                Fixas cadastradas R$ {{ "%.2f"|format(receitas_fixas_total_mes) }} •
+                Lançamentos R$ {{ "%.2f"|format(faturamento_lancado_mes) }}
+              </small>
             </div>
 
             <div class="col-md-4">
@@ -242,8 +245,9 @@ content %} {% set months = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio',
           </p>
           {% endif %}
           <small class="d-block text-center text-muted">
-            Cálculo: receita do mês − custos fixos/parcelas − custos variáveis − combustível.
-            Considera as despesas previstas, pagas ou não.
+            Cálculo: receitas fixas cadastradas + lançamentos do mês − custos
+            fixos/parcelas − custos variáveis − combustível. As receitas fixas
+            entram mesmo que ainda não tenham sido marcadas como recebidas.
           </small>
         </div>
       </div>

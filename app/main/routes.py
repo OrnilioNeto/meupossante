@@ -746,20 +746,24 @@ def dashboard():
     
     registros_receitas_mes = RegistroReceita.query.join(Receita).filter(RegistroReceita.user_id == current_user.id, Receita.is_active == True, RegistroReceita.data_recebimento_esperada.between(start_date_month, end_date_month)).all()
     receitas_fixas_recebidas_mes = sum(rr.valor for rr in registros_receitas_mes if rr.recebido)
-    
+    receitas_fixas_total_mes = sum(rr.valor or 0.0 for rr in registros_receitas_mes)
+    faturamento_lancado_mes = float(faturamento_bruto_real_mes or 0.0)
+    receita_total_mes = faturamento_lancado_mes + float(receitas_fixas_total_mes or 0.0)
+
     # Adiciona as receitas recorrentes recebidas no faturamento bruto
     faturamento_bruto_real_mes += receitas_fixas_recebidas_mes
 
     # CORREÇÃO DO SALDO ATUAL: Garante que todos os custos (variáveis, abastecimento e fixos pagos) sejam debitados.
     saldo_atual_real = faturamento_bruto_real_mes - custos_variaveis_mes - abastecimentos_mes - custos_fixos_pagos_mes
 
-    # Painel Receita x Despesas: considera todas as despesas previstas do mês (pagas ou não).
+    # Painel Receita x Despesas: usa as receitas fixas cadastradas + lançamentos do mês
+    # e considera todas as despesas previstas (pagas ou não).
     despesas_total_mes = (
         float(custos_variaveis_mes or 0.0)
         + float(abastecimentos_mes or 0.0)
         + float(custos_fixos_total_mes or 0.0)
     )
-    cobertura_despesas_mes = float(faturamento_bruto_real_mes or 0.0) - despesas_total_mes
+    cobertura_despesas_mes = float(receita_total_mes or 0.0) - despesas_total_mes
     valor_faltante_despesas = max(-cobertura_despesas_mes, 0.0)
     valor_sobra_despesas = max(cobertura_despesas_mes, 0.0)
 
@@ -937,8 +941,7 @@ def dashboard():
     dias_restantes = max(dias_uteis_mes - dias_decorridos, 0)
     divisor = max(dias_decorridos, 1)
 
-    faturamento_rides_mes = float(faturamento_bruto_real_mes) - float(receitas_fixas_recebidas_mes)
-    receitas_fixas_total_mes = sum(rr.valor or 0.0 for rr in registros_receitas_mes)
+    faturamento_rides_mes = faturamento_lancado_mes
 
     if mes_em_andamento and dias_decorridos > 0:
         projecao_faturamento_rides = (faturamento_rides_mes / divisor) * dias_uteis_mes
@@ -1123,6 +1126,9 @@ def dashboard():
         registros_receitas=registros_receitas_mes, liquido_mes_estimado=liquido_mes_estimado,
         custos_fixos_total=custos_fixos_total_mes, current_month=month,
         despesas_total_mes=despesas_total_mes,
+        receita_total_mes=receita_total_mes,
+        receitas_fixas_total_mes=receitas_fixas_total_mes,
+        faturamento_lancado_mes=faturamento_lancado_mes,
         cobertura_despesas=cobertura_despesas_mes,
         valor_faltante_despesas=valor_faltante_despesas,
         valor_sobra_despesas=valor_sobra_despesas,
