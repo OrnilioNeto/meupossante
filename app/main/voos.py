@@ -59,7 +59,16 @@ _CIDADES_ORIGEM = {
     'EZE': 'Buenos Aires',
     'SCL': 'Santiago',
     'MCO': 'Orlando',
+    'PPB': 'Presidente Prudente',
 }
+
+# Origens internacionais mais comuns em Natal (usado só como fallback na
+# escolha da companhia operadora quando a API não traz os campos cs_*)
+_ORIGENS_INTERNACIONAIS = {'LIS', 'MIA', 'EZE', 'SCL', 'MCO'}
+_PREFERENCIA_DOMESTICA = ('G3', 'LA', 'JJ', 'AD')
+_PREFERENCIA_INTERNACIONAL = (
+    'TP', 'AF', 'KL', 'AA', 'DL', 'IB', 'CM', 'AC', 'AR', 'AM', 'UX', 'LA', 'G3', 'AD'
+)
 
 
 def _env_int(nome, padrao, minimo=1):
@@ -224,6 +233,43 @@ def _baixar_airlabs(api_key):
     return dados
 
 
+def _escolher_operadora(candidatos, origem):
+    """Escolhe qual linha do grupo representa o voo físico (operadora).
+
+    A AirLabs devolve uma linha por código de venda (codeshare). Os campos
+    cs_airline_iata/cs_flight_iata apontam para o voo operador; quando não
+    vêm preenchidos, usamos heurística pela companhia mais provável da rota.
+    """
+    referencias = {}
+    for candidato in candidatos:
+        alvo = candidato['cs_flight']
+        if alvo:
+            referencias[alvo] = referencias.get(alvo, 0) + 1
+
+    if referencias:
+        melhor = max(
+            candidatos,
+            key=lambda c: (
+                referencias.get(c['voo_codigo'], 0),
+                0 if c['cs_flight'] else 1,
+            ),
+        )
+        if referencias.get(melhor['voo_codigo'], 0) > 0:
+            return melhor
+
+    sem_cs = [c for c in candidatos if not c['cs_flight']]
+    pool = sem_cs or candidatos
+    if origem in _ORIGENS_INTERNACIONAIS:
+        preferencias = _PREFERENCIA_INTERNACIONAL
+    else:
+        preferencias = _PREFERENCIA_DOMESTICA
+    for companhia in preferencias:
+        for candidato in pool:
+            if candidato['companhia'] == companhia:
+                return candidato
+    return pool[0]
+
+
 def _normalizar_airlabs(payload):
     linhas = []
     if isinstance(payload, dict):
@@ -234,8 +280,11 @@ def _normalizar_airlabs(payload):
     agora_ts = time.time()
     agora_local = datetime.now(TZ_NATAL)
     corte = agora_ts - 30 * 60
-    vistos = set()
-    voos = []
+
+    # Agrupa códigos compartilhados do mesmo voo físico:
+    # mesma origem + mesmos horários previstos de partida/chegada.
+    grupos_fisicos = {}
+    ordem_chaves = []
 
     for item in linhas:
         if not isinstance(item, dict):
@@ -253,32 +302,82 @@ def _normalizar_airlabs(payload):
         if ts_ref is None or ts_ref < corte:
             continue
 
+        ts_dep = _int_ou_none(item.get('dep_time_ts')) or _ts_do_texto(item.get('dep_time'))
+        origem = (item.get('dep_iata') or '').upper()
         voo_codigo = item.get('flight_iata') or item.get('flight_icao') or str(item.get('flight_number') or '')
-        chave = (voo_codigo, ts_previsto)
-        if chave in vistos:
-            continue
-        vistos.add(chave)
+        cs_flight = (item.get('cs_flight_iata') or '').upper()
+        status_raw = (item.get('status') or 'unknown').lower()
+        atraso = _int_ou_none(item.get('arr_delayed')) or 0
 
+        candidato = {
+            'item': item,
+            'ts_previsto': ts_previsto,
+            'ts_estimado': ts_estimado,
+            'voo_codigo': voo_codigo,
+            'companhia': (item.get('airline_iata') or item.get('airline_icao') or '').upper(),
+            'cs_flight': cs_flight,
+            'status_raw': status_raw,
+            'atraso': atraso,
+        }
+
+        chave = (origem, ts_dep, ts_previsto or ts_ref)
+        if chave not in grupos_fisicos:
+            grupos_fisicos[chave] = []
+            ordem_chaves.append(chave)
+        grupos_fisicos[chave].append(candidato)
+
+    voos = []
+    for chave in ordem_chaves:
+        candidatos = grupos_fisicos[chave]
+        origem = chave[0]
+        operadora = _escolher_operadora(candidatos, origem)
+
+        ts_previsto = operadora['ts_previsto']
+        ts_estimado = operadora['ts_estimado']
+        atraso = operadora['atraso']
+        status_raw = operadora['status_raw']
+
+        if ts_estimado is None:
+            for outro in candidatos:
+                if outro['ts_estimado'] is not None:
+                    ts_estimado = outro['ts_estimado']
+                    if not atraso:
+                        atraso = outro['atraso']
+                    break
+        if status_raw in ('', 'unknown'):
+            for outro in candidatos:
+                if outro['status_raw'] not in ('', 'unknown'):
+                    status_raw = outro['status_raw']
+                    break
+
+        ts_ref = ts_estimado or ts_previsto
         dt_previsto = _dt_local(ts_previsto)
         dt_estimado = _dt_local(ts_estimado)
         hora_prevista = dt_previsto.strftime('%H:%M') if dt_previsto else '--:--'
         hora_estimada = None
-        if dt_estimado and (ts_estimado != ts_previsto):
+        if dt_estimado and ts_estimado != ts_previsto:
             hora_estimada = dt_estimado.strftime('%H:%M')
 
-        status_raw = (item.get('status') or 'unknown').lower()
-        atraso = _int_ou_none(item.get('arr_delayed')) or 0
-        origem = (item.get('dep_iata') or '').upper()
-        minutos = int((ts_ref - agora_ts) // 60)
+        codeshares = []
+        vistos_cod = set()
+        for candidato in candidatos:
+            codigo = candidato['voo_codigo']
+            if not codigo or codigo == operadora['voo_codigo'] or codigo in vistos_cod:
+                continue
+            vistos_cod.add(codigo)
+            codeshares.append(codigo)
 
+        minutos = int((ts_ref - agora_ts) // 60)
+        item = operadora['item']
         voos.append({
             'ts': ts_ref,
             'ts_previsto': ts_previsto,
             'data': dt_previsto.strftime('%Y-%m-%d') if dt_previsto else '',
             'hora_prevista': hora_prevista,
             'hora_estimada': hora_estimada,
-            'voo': voo_codigo,
-            'companhia': item.get('airline_iata') or item.get('airline_icao') or '',
+            'voo': operadora['voo_codigo'],
+            'companhia': operadora['companhia'],
+            'codeshares': codeshares,
             'origem': origem,
             'origem_cidade': _CIDADES_ORIGEM.get(origem, ''),
             'terminal': item.get('arr_terminal') or '',
@@ -477,11 +576,18 @@ def obter_painel_voos(forcar=False):
             proxima = voo
             break
 
+    no_ar_grade = sum(
+        1
+        for voo in airlabs.get('voos', [])
+        if voo.get('status_raw') in ('active', 'en-route')
+    )
+
     return {
         'airlabs': airlabs,
         'planedata': planedata,
         'uso': uso,
         'config': cfg,
         'proxima': proxima,
+        'no_ar_grade': no_ar_grade,
         'agora_local': datetime.now(TZ_NATAL),
     }

@@ -68,7 +68,7 @@
         <div class="card-body">
           <div class="text-muted text-uppercase small fw-semibold mb-1">Na grade de chegadas</div>
           <div class="display-6 fw-bold">{{ airlabs.total }}</div>
-          <div class="small text-muted">próximas ~10h (limite do plano free da AirLabs)</div>
+          <div class="small text-muted">voos físicos nas próximas ~10h (codeshares agrupados)</div>
           {% if airlabs.atualizado_em_txt %}
           <div class="small text-muted mt-1">
             Atualizado em {{ airlabs.atualizado_em_txt }}
@@ -82,8 +82,11 @@
       <div class="card h-100">
         <div class="card-body">
           <div class="text-muted text-uppercase small fw-semibold mb-1">No ar agora</div>
-          <div class="display-6 fw-bold">{{ planedata.voos|length }}</div>
-          <div class="small text-muted">aeronaves a caminho de Natal (dados ao vivo planedata.io, sem consumir cota)</div>
+          <div class="display-6 fw-bold">{{ no_ar_grade if airlabs.configurado else '—' }}</div>
+          <div class="small text-muted">
+            {% if airlabs.configurado %}no ar pela grade AirLabs{% else %}grade AirLabs não configurada{% endif %}
+            · {{ planedata.voos|length }} rastreados ao vivo (planedata.io)
+          </div>
         </div>
       </div>
     </div>
@@ -129,7 +132,12 @@
                 <span class="small text-muted">{{ voo.quando }}</span>
                 {% endif %}
               </td>
-              <td class="fw-semibold">{{ voo.voo }}</td>
+              <td>
+                <div class="fw-semibold">{{ voo.voo }}</div>
+                {% if voo.codeshares %}
+                <div class="small text-muted">+ {{ voo.codeshares|join(' · ') }}</div>
+                {% endif %}
+              </td>
               <td>
                 {% if voo.origem %}<span class="badge text-bg-light border text-dark">{{ voo.origem }}</span>{% endif %}
                 {% if voo.origem_cidade %}<span class="ms-1">{{ voo.origem_cidade }}</span>{% endif %}
@@ -173,8 +181,8 @@
 
   <div class="card mb-4">
     <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
-      <span class="fw-semibold"><i class="bi bi-broadcast-pin"></i> No ar agora — chegando em Natal</span>
-      <span class="small text-muted">Fonte: planedata.io (API pública sem chave)</span>
+      <span class="fw-semibold"><i class="bi bi-broadcast-pin"></i> Rastreados ao vivo — chegando em Natal</span>
+      <span class="small text-muted">Fonte: planedata.io (API pública sem chave · aeronaves em voo detectadas por ADS-B)</span>
     </div>
     <div class="card-body p-0">
       {% if planedata.voos %}
@@ -237,8 +245,9 @@
   </div>
 
   <p class="small text-muted mb-5">
-    Grade de horários: AirLabs (plano gratuito cobre até ~10h à frente; até 50 linhas por consulta).
-    Voos no ar: planedata.io.
+    Grade de horários: AirLabs (plano gratuito cobre até ~10h à frente; até 50 linhas por consulta;
+    códigos compartilhados agrupados em um único voo físico).
+    Rastreados ao vivo: planedata.io.
     Controle de cota: <strong>{{ uso.usadas }}/{{ uso.limite }}</strong> consultas AirLabs neste mês
     (restam {{ uso.restantes }}).
     Cache de {{ config.cache_minutos }} min e intervalo mínimo de {{ config.intervalo_minimo_minutos }} min entre atualizações
