@@ -1803,3 +1803,13 @@ def relatorios():
         custos_diarios=json.dumps(custos_diarios),
         lucro_diario=json.dumps(lucro_diario)
     )
+
+
+@bp.route("/voos")
+@login_required
+def voos():
+    from .voos import obter_painel_voos
+
+    forcar = request.args.get('atualizar') == '1'
+    painel = obter_painel_voos(forcar=forcar)
+    return render_template("voos.html", **painel)

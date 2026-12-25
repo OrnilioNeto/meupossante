@@ -252,3 +252,18 @@ class RegistroReceita(db.Model):
     data_recebimento = db.Column(db.Date, nullable=True)
     observacao = db.Column(db.Text, nullable=True)
     __table_args__ = (db.UniqueConstraint('receita_id', 'data_recebimento_esperada', name='_receita_recebimento_uc'),)
+
+
+class CacheVoos(db.Model):
+    __tablename__ = 'cache_voos'
+    id = db.Column(db.Integer, primary_key=True)
+    chave = db.Column(db.String(50), unique=True, nullable=False)
+    conteudo = db.Column(db.Text, nullable=False)
+    atualizado_em = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+
+
+class RequisicaoApiVoos(db.Model):
+    __tablename__ = 'requisicao_api_voos'
+    id = db.Column(db.Integer, primary_key=True)
+    fonte = db.Column(db.String(30), nullable=False)
+    requisitado_em = db.Column(db.DateTime, default=datetime.utcnow, nullable=False, index=True)
