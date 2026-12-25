@@ -12,8 +12,58 @@ from app.models import CacheVoos, RequisicaoApiVoos
 
 TZ_NATAL = timezone(timedelta(hours=-3))
 CHAVE_CACHE_AIRLABS = 'airlabs_chegadas_nat'
+CHAVE_CACHE_CLIMA = 'clima_natal'
 AIRLABS_URL = 'https://airlabs.co/api/v9/schedules'
 PLANEDATA_URL = 'https://planedata.io/api/airports/NAT/board'
+CLIMA_URL = 'https://api.open-meteo.com/v1/forecast'
+
+# Tempo estimado entre o pouso e os passageiros começarem a sair (desembarque + bagagem)
+_TEMPO_SAIDA_DOMESTICO = 20
+_TEMPO_SAIDA_INTERNACIONAL = 45
+
+# Capacidade máxima aproximada (lugares) por modelo de aeronave.
+# É apenas uma estimativa: a lotação real de cada voo não é divulgada.
+_CAPACIDADE_AERONAVE = {
+    'A319': 144,
+    'A320': 174,
+    'A20N': 174,
+    'A321': 214,
+    'A21N': 214,
+    'B737': 138,
+    'B738': 186,
+    'B38M': 186,
+    'B39M': 193,
+    'B752': 200,
+    'B763': 250,
+    'A332': 250,
+    'A333': 290,
+    'E190': 106,
+    'E195': 124,
+    'E295': 136,
+    'AT72': 70,
+    'AT76': 72,
+}
+
+_CLIMA_DESCRICOES = {
+    0: 'Céu limpo',
+    1: 'Predomínio de sol',
+    2: 'Parcialmente nublado',
+    3: 'Nublado',
+    45: 'Neblina',
+    48: 'Neblina congelante',
+    51: 'Garoa leve',
+    53: 'Garoa',
+    55: 'Garoa forte',
+    61: 'Chuva leve',
+    63: 'Chuva',
+    65: 'Chuva forte',
+    80: 'Pancadas de chuva',
+    81: 'Pancadas de chuva',
+    82: 'Pancadas fortes de chuva',
+    95: 'Trovoadas',
+    96: 'Trovoadas com granizo',
+    99: 'Trovoadas fortes com granizo',
+}
 
 _DIAS_SEMANA = ['seg', 'ter', 'qua', 'qui', 'sex', 'sáb', 'dom']
 
@@ -64,7 +114,10 @@ _CIDADES_ORIGEM = {
 
 # Origens internacionais mais comuns em Natal (usado só como fallback na
 # escolha da companhia operadora quando a API não traz os campos cs_*)
-_ORIGENS_INTERNACIONAIS = {'LIS', 'MIA', 'EZE', 'SCL', 'MCO'}
+_ORIGENS_INTERNACIONAIS = {
+    'LIS', 'MIA', 'MCO', 'EZE', 'AEP', 'SCL', 'MAD', 'PTY', 'CUN', 'PUJ',
+    'JFK', 'ATL', 'ORD', 'FRA', 'CDG', 'AMS', 'BOG', 'LIM', 'LHR',
+}
 _PREFERENCIA_DOMESTICA = ('G3', 'LA', 'JJ', 'AD')
 _PREFERENCIA_INTERNACIONAL = (
     'TP', 'AF', 'KL', 'AA', 'DL', 'IB', 'CM', 'AC', 'AR', 'AM', 'UX', 'LA', 'G3', 'AD'
@@ -116,6 +169,30 @@ def _dt_local(ts):
         return datetime.fromtimestamp(int(ts), TZ_NATAL)
     except (TypeError, ValueError, OSError):
         return None
+
+
+def _eh_internacional(origem):
+    return (origem or '').upper() in _ORIGENS_INTERNACIONAIS
+
+
+def _saida_estimada(ts, internacional):
+    if ts is None:
+        return '--:--'
+    buffer = _TEMPO_SAIDA_INTERNACIONAL if internacional else _TEMPO_SAIDA_DOMESTICO
+    dt = _dt_local(int(ts) + buffer * 60)
+    return dt.strftime('%H:%M') if dt else '--:--'
+
+
+def _capacidade_aeronave(tipo):
+    if not tipo:
+        return None
+    tipo = str(tipo).upper().strip()
+    if tipo in _CAPACIDADE_AERONAVE:
+        return _CAPACIDADE_AERONAVE[tipo]
+    for codigo, lugares in _CAPACIDADE_AERONAVE.items():
+        if tipo.startswith(codigo):
+            return lugares
+    return None
 
 
 def _quando(minutos):
@@ -369,6 +446,7 @@ def _normalizar_airlabs(payload):
 
         minutos = int((ts_ref - agora_ts) // 60)
         item = operadora['item']
+        internacional = _eh_internacional(origem)
         voos.append({
             'ts': ts_ref,
             'ts_previsto': ts_previsto,
@@ -380,6 +458,9 @@ def _normalizar_airlabs(payload):
             'codeshares': codeshares,
             'origem': origem,
             'origem_cidade': _CIDADES_ORIGEM.get(origem, ''),
+            'internacional': internacional,
+            'saida_estimada': _saida_estimada(ts_ref, internacional),
+            'buffer_desembarque': _TEMPO_SAIDA_INTERNACIONAL if internacional else _TEMPO_SAIDA_DOMESTICO,
             'terminal': item.get('arr_terminal') or '',
             'status': _STATUS_AIRLABS.get(status_raw, status_raw.title()),
             'status_raw': status_raw,
@@ -497,7 +578,7 @@ def _obter_airlabs(forcar, agora_utc, cfg):
 
 
 def _obter_planedata():
-    resultado = {'ok': False, 'erro': None, 'voos': []}
+    resultado = {'ok': False, 'erro': None, 'voos': [], 'capacidade_total': 0}
     try:
         dados = _abrir_json(PLANEDATA_URL, timeout=10)
     except HTTPError as exc:
@@ -535,13 +616,20 @@ def _obter_planedata():
         aeronave = ' '.join(
             parte for parte in [item.get('aircraft'), item.get('reg')] if parte
         )
+        origem_codigo = (origem.get('iata') or origem.get('code') or '').upper()
+        internacional = _eh_internacional(origem_codigo)
+        capacidade = _capacidade_aeronave(item.get('aircraft'))
         voos.append({
             'ts': eta or 0,
             'voo': item.get('flight') or item.get('callsign') or '—',
             'companhia': item.get('airline') or '',
-            'origem': origem.get('iata') or origem.get('code') or '',
+            'origem': origem_codigo,
             'origem_cidade': origem.get('city') or origem.get('name') or '',
+            'internacional': internacional,
+            'saida_estimada': _saida_estimada(eta, internacional) if eta else '—',
+            'buffer_desembarque': _TEMPO_SAIDA_INTERNACIONAL if internacional else _TEMPO_SAIDA_DOMESTICO,
             'aeronave': aeronave,
+            'capacidade_estimada': capacidade,
             'hora_estimada': dt_eta.strftime('%H:%M') if dt_eta else '—',
             'data_estimada': dt_eta.strftime('%d/%m') if dt_eta else '',
             'minutos': minutos,
@@ -553,6 +641,82 @@ def _obter_planedata():
     voos.sort(key=lambda v: (v['ts'], v['voo']))
     resultado['ok'] = True
     resultado['voos'] = voos
+    resultado['capacidade_total'] = sum(v['capacidade_estimada'] or 0 for v in voos)
+    return resultado
+
+
+def _obter_clima():
+    """Clima atual e probabilidade de chuva nas próximas horas em Natal.
+
+    Usa a API pública Open-Meteo (sem chave) com cache próprio para não
+    consultar a cada carregamento de página.
+    """
+    resultado = {'ok': False, 'erro': None, 'atual': None, 'proximas': []}
+    cache_payload, cache_em = _ler_cache(CHAVE_CACHE_CLIMA)
+    agora_utc = datetime.utcnow()
+    cache_minutos = _env_int('VOOS_CLIMA_CACHE_MINUTOS', 30)
+
+    payload = None
+    if cache_payload is not None and cache_em is not None:
+        idade = (agora_utc - cache_em).total_seconds() / 60
+        if idade < cache_minutos:
+            payload = cache_payload
+
+    if payload is None:
+        try:
+            query = urlencode({
+                'latitude': -5.7698,
+                'longitude': -35.3666,
+                'current': 'temperature_2m,precipitation,weather_code,wind_speed_10m',
+                'hourly': 'precipitation_probability',
+                'forecast_days': 1,
+                'timezone': 'America/Fortaleza',
+            })
+            payload = _abrir_json(f'{CLIMA_URL}?{query}', timeout=8)
+            _gravar_cache(CHAVE_CACHE_CLIMA, payload, agora_utc)
+        except Exception:
+            if cache_payload is not None:
+                payload = cache_payload
+            else:
+                resultado['erro'] = 'Não foi possível consultar o clima agora.'
+                return resultado
+
+    try:
+        atual = payload.get('current') or {}
+        hourly = payload.get('hourly') or {}
+        temp = atual.get('temperature_2m')
+        codigo_tempo = _int_ou_none(atual.get('weather_code')) or 0
+        descricao = _CLIMA_DESCRICOES.get(codigo_tempo, 'Tempo instável')
+
+        agora_local = datetime.now(TZ_NATAL)
+        probs_por_hora = {}
+        for texto, prob in zip(hourly.get('time') or [], hourly.get('precipitation_probability') or []):
+            try:
+                dt = datetime.strptime(str(texto), '%Y-%m-%dT%H:%M').replace(tzinfo=TZ_NATAL)
+            except ValueError:
+                continue
+            probs_por_hora[(dt.date(), dt.hour)] = _int_ou_none(prob)
+
+        chuva_agora = probs_por_hora.get((agora_local.date(), agora_local.hour))
+        proximas = []
+        for delta in range(1, 5):
+            dt = agora_local + timedelta(hours=delta)
+            prob = probs_por_hora.get((dt.date(), dt.hour))
+            if prob is not None:
+                proximas.append({'hora': f'{dt.hour:02d}h', 'prob': prob})
+
+        resultado.update({
+            'ok': True,
+            'atual': {
+                'temperatura': int(round(float(temp))) if temp is not None else None,
+                'descricao': descricao,
+                'chuva_agora': chuva_agora,
+                'vento': int(round(float(atual.get('wind_speed_10m') or 0))),
+            },
+            'proximas': proximas,
+        })
+    except Exception:
+        resultado['erro'] = 'Não foi possível interpretar os dados do clima.'
     return resultado
 
 
@@ -562,6 +726,32 @@ def obter_painel_voos(forcar=False):
 
     airlabs = _obter_airlabs(bool(forcar), agora_utc, cfg)
     planedata = _obter_planedata()
+    clima = _obter_clima()
+
+    # Cruza os voos rastreados ao vivo (planedata) com a grade (AirLabs)
+    # para mostrar aeronave/capacidade também na tabela de chegadas previstas.
+    live_por_codigo = {}
+    for voo_live in planedata.get('voos', []):
+        codigo = (voo_live.get('voo') or '').upper()
+        if codigo:
+            live_por_codigo[codigo] = voo_live
+
+    for voo in airlabs.get('voos', []):
+        codigos = [voo.get('voo') or ''] + list(voo.get('codeshares') or [])
+        live = None
+        for codigo in codigos:
+            candidato = live_por_codigo.get(codigo.upper())
+            if candidato is not None:
+                live = candidato
+                break
+        if live is not None:
+            voo['aeronave'] = live.get('aeronave') or ''
+            voo['capacidade_estimada'] = live.get('capacidade_estimada')
+            voo['voo_ao_vivo'] = True
+        else:
+            voo['aeronave'] = ''
+            voo['capacidade_estimada'] = None
+            voo['voo_ao_vivo'] = False
 
     usadas = _contar_requisicoes(agora_utc, 'airlabs')
     uso = {
@@ -582,12 +772,51 @@ def obter_painel_voos(forcar=False):
         if voo.get('status_raw') in ('active', 'en-route')
     )
 
+    contagem_horas = {}
+    for voo in airlabs.get('voos', []):
+        dt = _dt_local(voo['ts'])
+        if dt is None:
+            continue
+        contagem_horas[dt.hour] = contagem_horas.get(dt.hour, 0) + 1
+
+    max_qtd = max(contagem_horas.values(), default=0)
+    hora_atual = datetime.now(TZ_NATAL).hour
+    por_hora = [
+        {
+            'hora': f'{hora:02d}h',
+            'qtd': qtd,
+            'pico': qtd == max_qtd,
+            'atual': hora == hora_atual,
+        }
+        for hora, qtd in sorted(contagem_horas.items())
+    ]
+
+    pico_txt = None
+    if max_qtd:
+        horas_pico = [
+            f'{hora:02d}h' for hora in sorted(contagem_horas)
+            if contagem_horas[hora] == max_qtd
+        ]
+        rotulo = 'voo' if max_qtd == 1 else 'voos'
+        pico_txt = f'{" e ".join(horas_pico)} ({max_qtd} {rotulo})'
+
+    proximas_2h = sum(
+        1 for voo in airlabs.get('voos', [])
+        if -5 <= voo['minutos'] <= 120
+    )
+
     return {
         'airlabs': airlabs,
         'planedata': planedata,
+        'clima': clima,
         'uso': uso,
         'config': cfg,
         'proxima': proxima,
         'no_ar_grade': no_ar_grade,
+        'por_hora': por_hora,
+        'pico_txt': pico_txt,
+        'proximas_2h': proximas_2h,
+        'tempo_saida_domestico': _TEMPO_SAIDA_DOMESTICO,
+        'tempo_saida_internacional': _TEMPO_SAIDA_INTERNACIONAL,
         'agora_local': datetime.now(TZ_NATAL),
     }

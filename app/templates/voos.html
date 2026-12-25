@@ -52,10 +52,15 @@
             {% if proxima.origem %}
             <span class="text-muted">· de {{ proxima.origem }}{% if proxima.origem_cidade %} ({{ proxima.origem_cidade }}){% endif %}</span>
             {% endif %}
+            {% if proxima.internacional %}
+            <span class="badge text-bg-warning text-dark ms-1">Internacional</span>
+            {% endif %}
           </div>
           <div class="small text-muted mt-1">
             {{ proxima.status }}{% if proxima.atraso and proxima.atraso > 0 %} · atraso {{ proxima.atraso }} min{% endif %}
             {% if proxima.terminal %} · terminal {{ proxima.terminal }}{% endif %}
+            {% if proxima.capacidade_estimada %} · ~{{ proxima.capacidade_estimada }} lugares{% endif %}
+            · saída est. <strong>~{{ proxima.saida_estimada }}</strong>
           </div>
           {% else %}
           <div class="fs-5 text-muted">Sem chegadas previstas na grade.</div>
@@ -69,6 +74,9 @@
           <div class="text-muted text-uppercase small fw-semibold mb-1">Na grade de chegadas</div>
           <div class="display-6 fw-bold">{{ airlabs.total }}</div>
           <div class="small text-muted">voos físicos nas próximas ~10h (codeshares agrupados)</div>
+          {% if pico_txt %}
+          <div class="small text-muted">Pico: <strong>{{ pico_txt }}</strong></div>
+          {% endif %}
           {% if airlabs.atualizado_em_txt %}
           <div class="small text-muted mt-1">
             Atualizado em {{ airlabs.atualizado_em_txt }}
@@ -92,6 +100,52 @@
     </div>
   </div>
 
+  {% if por_hora or (clima and clima.ok) %}
+  <div class="card mb-4">
+    <div class="card-body py-3">
+      <div class="d-flex flex-wrap align-items-center gap-2 {% if clima and clima.ok and clima.atual %}mb-2{% endif %}">
+        <span class="text-muted text-uppercase small fw-semibold">Movimento por hora</span>
+        {% if por_hora %}
+        {% for h in por_hora %}
+        <span class="badge {% if h.pico %}text-bg-primary{% elif h.atual %}text-bg-info text-dark{% else %}text-bg-light text-dark border{% endif %}"
+              title="Voos com chegada prevista na hora {{ h.hora }}">
+          {{ h.hora }} · {{ h.qtd }} {{ 'voo' if h.qtd == 1 else 'voos' }}
+        </span>
+        {% endfor %}
+        <span class="small text-muted ms-1">
+          Próximas 2h: <strong>{{ proximas_2h }}</strong> {{ 'voo' if proximas_2h == 1 else 'voos' }}
+        </span>
+        {% else %}
+        <span class="small text-muted">Sem dados da grade para montar o resumo por hora.</span>
+        {% endif %}
+      </div>
+      {% if clima and clima.ok and clima.atual %}
+      <div class="d-flex flex-wrap align-items-center gap-2 border-top pt-2">
+        <span class="text-muted text-uppercase small fw-semibold">Clima em Natal</span>
+        <span class="badge text-bg-light text-dark border">
+          <i class="bi bi-thermometer"></i>
+          {% if clima.atual.temperatura is not none %}{{ clima.atual.temperatura }}°C{% endif %}
+          · {{ clima.atual.descricao }}
+        </span>
+        {% if clima.atual.chuva_agora is not none %}
+        <span class="badge {% if clima.atual.chuva_agora >= 50 %}text-bg-warning text-dark{% else %}text-bg-light text-dark border{% endif %}">
+          <i class="bi bi-cloud-rain"></i> chuva agora {{ clima.atual.chuva_agora }}%
+        </span>
+        {% endif %}
+        {% for p in clima.proximas %}
+        <span class="badge {% if p.prob >= 50 %}text-bg-warning text-dark{% else %}text-bg-light text-dark border{% endif %}">
+          {{ p.hora }}: {{ p.prob }}%
+        </span>
+        {% endfor %}
+        {% if clima.atual.vento %}
+        <span class="small text-muted">vento {{ clima.atual.vento }} km/h</span>
+        {% endif %}
+      </div>
+      {% endif %}
+    </div>
+  </div>
+  {% endif %}
+
   <div class="card mb-4">
     <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
       <span class="fw-semibold"><i class="bi bi-airplane-engines"></i> Chegadas previstas</span>
@@ -107,13 +161,15 @@
               <th>Voo</th>
               <th>Origem</th>
               <th>Companhia</th>
+              <th>Aeronave</th>
               <th>Status</th>
+              <th style="width: 105px;">Saída est.</th>
             </tr>
           </thead>
           <tbody>
             {% for grupo in airlabs.grupos %}
             <tr class="table-secondary">
-              <th colspan="5" class="py-2">{{ grupo.rotulo }}</th>
+              <th colspan="7" class="py-2">{{ grupo.rotulo }}</th>
             </tr>
             {% for voo in grupo.voos %}
             <tr class="{% if voo.em_breve %}table-primary{% endif %} {% if voo.passou %}text-muted{% endif %}">
@@ -141,8 +197,23 @@
               <td>
                 {% if voo.origem %}<span class="badge text-bg-light border text-dark">{{ voo.origem }}</span>{% endif %}
                 {% if voo.origem_cidade %}<span class="ms-1">{{ voo.origem_cidade }}</span>{% endif %}
+                {% if voo.internacional %}
+                <span class="badge text-bg-warning text-dark ms-1">Internacional</span>
+                {% endif %}
               </td>
               <td>{{ voo.companhia or '—' }}</td>
+              <td>
+                {% if voo.aeronave %}
+                {{ voo.aeronave }}
+                {% if voo.capacidade_estimada %}
+                <div class="small text-muted">~{{ voo.capacidade_estimada }} lugares</div>
+                {% endif %}
+                {% elif voo.capacidade_estimada %}
+                <span class="text-muted">~{{ voo.capacidade_estimada }} lugares</span>
+                {% else %}
+                <span class="text-muted">—</span>
+                {% endif %}
+              </td>
               <td>
                 {% if voo.status_raw == 'landed' %}
                 <span class="badge text-bg-success">{{ voo.status }}</span>
@@ -160,11 +231,20 @@
                 <span class="small text-muted ms-1">T{{ voo.terminal }}</span>
                 {% endif %}
               </td>
+              <td>
+                <span class="fw-semibold">~{{ voo.saida_estimada }}</span>
+                <div class="small text-muted">pouso +{{ voo.buffer_desembarque }} min</div>
+              </td>
             </tr>
             {% endfor %}
             {% endfor %}
           </tbody>
         </table>
+      </div>
+      <div class="px-3 py-2 small text-muted border-top">
+        Saída est. = pouso previsto/estimado + tempo de desembarque e bagagem
+        (+{{ tempo_saida_domestico }} min doméstico / +{{ tempo_saida_internacional }} min internacional).
+        É uma estimativa para ajudar no posicionamento no aeroporto.
       </div>
       {% elif not airlabs.configurado %}
       <div class="p-4 text-muted">
@@ -186,6 +266,13 @@
     </div>
     <div class="card-body p-0">
       {% if planedata.voos %}
+      {% if planedata.capacidade_total %}
+      <div class="px-3 pt-3 small text-muted">
+        Capacidade máxima estimada das aeronaves a caminho:
+        <strong>~{{ planedata.capacidade_total }} passageiros</strong>
+        (soma da capacidade típica por modelo; a lotação real de cada voo não é divulgada).
+      </div>
+      {% endif %}
       <div class="table-responsive">
         <table class="table table-sm table-hover align-middle mb-0">
           <thead class="table-light">
@@ -209,14 +296,25 @@
                   {{ voo.quando }}
                 </span>
                 {% endif %}
+                {% if voo.saida_estimada and voo.saida_estimada != '—' %}
+                <div class="small text-muted">saída ~{{ voo.saida_estimada }}</div>
+                {% endif %}
               </td>
               <td class="fw-semibold">{{ voo.voo }}</td>
               <td>
                 {% if voo.origem %}<span class="badge text-bg-light border text-dark">{{ voo.origem }}</span>{% endif %}
                 {% if voo.origem_cidade %}<span class="ms-1">{{ voo.origem_cidade }}</span>{% endif %}
+                {% if voo.internacional %}
+                <span class="badge text-bg-warning text-dark ms-1">Internacional</span>
+                {% endif %}
               </td>
               <td>{{ voo.companhia or '—' }}</td>
-              <td>{{ voo.aeronave or '—' }}</td>
+              <td>
+                {{ voo.aeronave or '—' }}
+                {% if voo.capacidade_estimada %}
+                <div class="small text-muted">~{{ voo.capacidade_estimada }} lugares</div>
+                {% endif %}
+              </td>
               <td class="text-end">
                 {% if voo.restante_km and voo.restante_km > 0 %}
                 {{ voo.restante_km }} km
@@ -247,7 +345,9 @@
   <p class="small text-muted mb-5">
     Grade de horários: AirLabs (plano gratuito cobre até ~10h à frente; até 50 linhas por consulta;
     códigos compartilhados agrupados em um único voo físico).
-    Rastreados ao vivo: planedata.io.
+    Rastreados ao vivo: planedata.io. Clima: Open-Meteo.
+    Capacidade de lugares e saída estimada são aproximações — a quantidade real de passageiros a bordo
+    e a lotação de cada voo não são informações públicas.
     Controle de cota: <strong>{{ uso.usadas }}/{{ uso.limite }}</strong> consultas AirLabs neste mês
     (restam {{ uso.restantes }}).
     Cache de {{ config.cache_minutos }} min e intervalo mínimo de {{ config.intervalo_minimo_minutos }} min entre atualizações
