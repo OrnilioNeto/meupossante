@@ -7,11 +7,12 @@ from flask_login import LoginManager
 from authlib.integrations.flask_client import OAuth
 from dotenv import load_dotenv
 
-# Carrega variáveis de ambiente
-load_dotenv()
-
 # Caminho absoluto para a raiz do projeto
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+# Carrega variáveis de ambiente do .env na raiz do projeto
+# (caminho explícito: no WSGI o diretório de trabalho pode não ser a raiz)
+load_dotenv(BASE_DIR / ".env")
 
 # Inicializa extensões (sem app ainda)
 db = SQLAlchemy()
