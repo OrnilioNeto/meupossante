@@ -93,7 +93,7 @@
           <div class="display-6 fw-bold">{{ no_ar_grade if airlabs.configurado else '—' }}</div>
           <div class="small text-muted">
             {% if airlabs.configurado %}no ar pela grade AirLabs{% else %}grade AirLabs não configurada{% endif %}
-            · {{ planedata.voos|length }} rastreados ao vivo (planedata.io)
+            · {{ planedata.voos|length }} rastreados ao vivo ({{ planedata.fonte or 'planedata.io' }})
           </div>
         </div>
       </div>
@@ -262,9 +262,23 @@
   <div class="card mb-4">
     <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
       <span class="fw-semibold"><i class="bi bi-broadcast-pin"></i> Rastreados ao vivo — chegando em Natal</span>
-      <span class="small text-muted">Fonte: planedata.io (API pública sem chave · aeronaves em voo detectadas por ADS-B)</span>
+      <span class="small text-muted">
+        Fonte: {{ planedata.fonte or 'planedata.io' }}
+        {% if planedata.fonte == 'planedata.io' %}
+        · API pública sem chave · aeronaves em voo detectadas por ADS-B
+        {% else %}
+        · fallback automático (consome cota) · aeronaves em voo
+        {% endif %}
+      </span>
     </div>
     <div class="card-body p-0">
+      {% if planedata.aviso %}
+      <div class="px-3 pt-3">
+        <div class="alert alert-warning py-2 mb-3 small">
+          <i class="bi bi-exclamation-triangle"></i> {{ planedata.aviso }}
+        </div>
+      </div>
+      {% endif %}
       {% if planedata.voos %}
       {% if planedata.capacidade_total %}
       <div class="px-3 pt-3 small text-muted">
@@ -345,7 +359,7 @@
   <p class="small text-muted mb-5">
     Grade de horários: AirLabs (plano gratuito cobre até ~10h à frente; até 50 linhas por consulta;
     códigos compartilhados agrupados em um único voo físico).
-    Rastreados ao vivo: planedata.io. Clima: Open-Meteo.
+    Rastreados ao vivo: planedata.io (ou fallback AirLabs quando indisponível). Clima: Open-Meteo.
     Capacidade de lugares e saída estimada são aproximações — a quantidade real de passageiros a bordo
     e a lotação de cada voo não são informações públicas.
     Controle de cota: <strong>{{ uso.usadas }}/{{ uso.limite }}</strong> consultas AirLabs neste mês

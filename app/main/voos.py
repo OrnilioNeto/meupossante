@@ -1,5 +1,6 @@
 """Integração com APIs de voos (chegadas em Natal - NAT)."""
 import json
+import math
 import os
 import time
 from datetime import datetime, timedelta, timezone
@@ -12,10 +13,15 @@ from app.models import CacheVoos, RequisicaoApiVoos
 
 TZ_NATAL = timezone(timedelta(hours=-3))
 CHAVE_CACHE_AIRLABS = 'airlabs_chegadas_nat'
+CHAVE_CACHE_AIRLABS_AO_VIVO = 'airlabs_ao_vivo_nat'
+CHAVE_CACHE_PLANEDATA = 'planedata_nat'
 CHAVE_CACHE_CLIMA = 'clima_natal'
 AIRLABS_URL = 'https://airlabs.co/api/v9/schedules'
+AIRLABS_FLIGHTS_URL = 'https://airlabs.co/api/v9/flights'
 PLANEDATA_URL = 'https://planedata.io/api/airports/NAT/board'
 CLIMA_URL = 'https://api.open-meteo.com/v1/forecast'
+NAT_LAT = -5.769822
+NAT_LON = -35.36661
 
 # Tempo estimado entre o pouso e os passageiros começarem a sair (desembarque + bagagem)
 _TEMPO_SAIDA_DOMESTICO = 20
@@ -138,6 +144,9 @@ def _config():
         'cache_minutos': _env_int('VOOS_CACHE_MINUTOS', 360),
         'intervalo_minimo_minutos': _env_int('VOOS_INTERVALO_MINIMO_MINUTOS', 60),
         'limite_mensal': _env_int('VOOS_LIMITE_MENSAL', 900),
+        'planedata_cache_minutos': _env_int('VOOS_PLANEDATA_CACHE_MINUTOS', 2),
+        'planedata_falha_cache_minutos': _env_int('VOOS_PLANEDATA_FALHA_CACHE_MINUTOS', 10),
+        'ao_vivo_cache_minutos': _env_int('VOOS_AO_VIVO_CACHE_MINUTOS', 60),
     }
 
 
@@ -181,6 +190,23 @@ def _saida_estimada(ts, internacional):
     buffer = _TEMPO_SAIDA_INTERNACIONAL if internacional else _TEMPO_SAIDA_DOMESTICO
     dt = _dt_local(int(ts) + buffer * 60)
     return dt.strftime('%H:%M') if dt else '--:--'
+
+
+def _distancia_km(lat, lon):
+    """Distância em km (linha reta) até o aeroporto de Natal."""
+    try:
+        lat = float(lat)
+        lon = float(lon)
+    except (TypeError, ValueError):
+        return None
+    raio = 6371.0
+    dlat = math.radians(NAT_LAT - lat)
+    dlon = math.radians(NAT_LON - lon)
+    a = (
+        math.sin(dlat / 2) ** 2
+        + math.cos(math.radians(lat)) * math.cos(math.radians(NAT_LAT)) * math.sin(dlon / 2) ** 2
+    )
+    return int(round(2 * raio * math.asin(math.sqrt(a))))
 
 
 def _capacidade_aeronave(tipo):
@@ -266,10 +292,12 @@ def _abrir_json(url, timeout=12):
         return json.loads(resposta.read().decode('utf-8'))
 
 
-def _baixar_airlabs(api_key):
+def _requisicao_airlabs(url_base, api_key, parametros):
     agora_utc = datetime.utcnow()
     _registrar_requisicao('airlabs', agora_utc)
-    url = f'{AIRLABS_URL}?{urlencode({"arr_iata": "NAT", "limit": 50, "api_key": api_key})}'
+    query = {'api_key': api_key}
+    query.update(parametros)
+    url = f'{url_base}?{urlencode(query)}'
     try:
         dados = _abrir_json(url, timeout=12)
     except HTTPError as exc:
@@ -308,6 +336,14 @@ def _baixar_airlabs(api_key):
     if not isinstance(dados.get('response'), list):
         raise RuntimeError('Resposta inesperada da AirLabs.')
     return dados
+
+
+def _baixar_airlabs(api_key):
+    return _requisicao_airlabs(AIRLABS_URL, api_key, {'arr_iata': 'NAT', 'limit': 50})
+
+
+def _baixar_airlabs_ao_vivo(api_key):
+    return _requisicao_airlabs(AIRLABS_FLIGHTS_URL, api_key, {'arr_iata': 'NAT'})
 
 
 def _escolher_operadora(candidatos, origem):
@@ -577,27 +613,14 @@ def _obter_airlabs(forcar, agora_utc, cfg):
     return resultado
 
 
-def _obter_planedata():
-    resultado = {'ok': False, 'erro': None, 'voos': [], 'capacidade_total': 0}
-    try:
-        dados = _abrir_json(PLANEDATA_URL, timeout=10)
-    except HTTPError as exc:
-        resultado['erro'] = f'planedata.io respondeu HTTP {exc.code}.'
-        return resultado
-    except URLError:
-        resultado['erro'] = 'Não foi possível consultar os voos ao vivo (planedata.io).'
-        return resultado
-    except (TimeoutError, OSError):
-        resultado['erro'] = 'Tempo esgotado ao consultar os voos ao vivo (planedata.io).'
-        return resultado
-    except ValueError:
-        resultado['erro'] = 'Resposta inválida do planedata.io.'
-        return resultado
-
-    if not isinstance(dados, dict):
-        resultado['erro'] = 'Resposta inesperada do planedata.io.'
-        return resultado
-
+def _normalizar_planedata(dados):
+    resultado = {
+        'ok': True,
+        'erro': None,
+        'voos': [],
+        'capacidade_total': 0,
+        'fonte': 'planedata.io',
+    }
     agora_ts = time.time()
     voos = []
     for item in dados.get('arrivals') or []:
@@ -639,9 +662,206 @@ def _obter_planedata():
         })
 
     voos.sort(key=lambda v: (v['ts'], v['voo']))
-    resultado['ok'] = True
     resultado['voos'] = voos
     resultado['capacidade_total'] = sum(v['capacidade_estimada'] or 0 for v in voos)
+    return resultado
+
+
+def _erro_planedata(exc):
+    if isinstance(exc, HTTPError):
+        return f'planedata.io respondeu HTTP {exc.code}.'
+    if isinstance(exc, URLError):
+        motivo = str(getattr(exc, 'reason', '') or '')
+        if 'timed out' in motivo.lower():
+            return 'Tempo esgotado ao consultar os voos ao vivo (planedata.io).'
+        return 'Não foi possível consultar os voos ao vivo (planedata.io).' + (f' {motivo}' if motivo else '')
+    if isinstance(exc, (TimeoutError, OSError)):
+        return 'Tempo esgotado ao consultar os voos ao vivo (planedata.io).'
+    if isinstance(exc, ValueError):
+        return 'Resposta inválida do planedata.io.'
+    return 'Não foi possível consultar os voos ao vivo (planedata.io).'
+
+
+def _obter_planedata(cfg):
+    resultado_erro = {
+        'ok': False,
+        'erro': None,
+        'voos': [],
+        'capacidade_total': 0,
+        'fonte': 'planedata.io',
+    }
+    agora_utc = datetime.utcnow()
+    cache_payload, cache_em = _ler_cache(CHAVE_CACHE_PLANEDATA)
+    if cache_payload is not None and cache_em is not None:
+        idade = (agora_utc - cache_em).total_seconds() / 60
+        if isinstance(cache_payload, dict) and cache_payload.get('__erro__'):
+            if idade < cfg['planedata_falha_cache_minutos']:
+                resultado_erro['erro'] = str(cache_payload.get('__erro__'))
+                resultado_erro['do_cache'] = True
+                return resultado_erro
+        elif isinstance(cache_payload, dict) and idade < cfg['planedata_cache_minutos']:
+            resultado = _normalizar_planedata(cache_payload)
+            resultado['do_cache'] = True
+            return resultado
+
+    try:
+        dados = _abrir_json(PLANEDATA_URL, timeout=10)
+        if not isinstance(dados, dict):
+            raise ValueError('resposta inesperada')
+        _gravar_cache(CHAVE_CACHE_PLANEDATA, dados, agora_utc)
+        resultado = _normalizar_planedata(dados)
+        resultado['do_cache'] = False
+        return resultado
+    except Exception as exc:
+        msg = _erro_planedata(exc)
+        _gravar_cache(CHAVE_CACHE_PLANEDATA, {'__erro__': msg}, agora_utc)
+        resultado_erro['erro'] = msg
+        resultado_erro['do_cache'] = False
+        return resultado_erro
+
+
+def _normalizar_airlabs_ao_vivo(payload, agenda_voos):
+    """Fallback de voos ao vivo via AirLabs /flights quando o planedata falha."""
+    linhas = payload.get('response') if isinstance(payload, dict) else payload
+    if not isinstance(linhas, list):
+        linhas = []
+
+    mapa_agenda = {}
+    for voo in agenda_voos or []:
+        for codigo in [voo.get('voo') or ''] + list(voo.get('codeshares') or []):
+            if codigo:
+                mapa_agenda.setdefault(codigo.upper(), voo)
+
+    agora_ts = time.time()
+    vistos = set()
+    voos = []
+    for item in linhas:
+        if not isinstance(item, dict):
+            continue
+        arr_iata = (item.get('arr_iata') or '').upper()
+        if arr_iata and arr_iata != 'NAT':
+            continue
+
+        codigo = (item.get('flight_iata') or item.get('flight_icao') or '').upper()
+        if not codigo or codigo in vistos:
+            continue
+        status_raw = (item.get('status') or '').lower()
+        if status_raw in ('scheduled', 'cancelled') and item.get('lat') is None:
+            continue
+        vistos.add(codigo)
+
+        agenda = mapa_agenda.get(codigo)
+        if agenda is None and item.get('flight_icao'):
+            agenda = mapa_agenda.get(str(item.get('flight_icao')).upper())
+        eta = agenda['ts'] if agenda else None
+        minutos = int((eta - agora_ts) // 60) if eta else None
+
+        origem = (item.get('dep_iata') or (agenda.get('origem') if agenda else '') or '').upper()
+        internacional = _eh_internacional(origem)
+        tipo = item.get('aircraft_icao') or item.get('aircraft_iata') or ''
+        capacidade = _capacidade_aeronave(tipo) or (agenda.get('capacidade_estimada') if agenda else None)
+        reg = item.get('reg_number') or ''
+        aeronave = ' '.join(parte for parte in [tipo, reg] if parte)
+        distancia = _distancia_km(item.get('lat'), item.get('lng'))
+        dt_eta = _dt_local(eta)
+
+        saida = agenda.get('saida_estimada') if agenda else None
+        if not saida or saida == '--:--':
+            saida = _saida_estimada(eta, internacional) if eta else '—'
+
+        voos.append({
+            'ts': eta or 0,
+            'voo': codigo,
+            'companhia': item.get('airline_iata') or (agenda.get('companhia') if agenda else '') or '',
+            'origem': origem,
+            'origem_cidade': _CIDADES_ORIGEM.get(origem, '') or (agenda.get('origem_cidade') if agenda else ''),
+            'internacional': internacional,
+            'saida_estimada': saida,
+            'buffer_desembarque': _TEMPO_SAIDA_INTERNACIONAL if internacional else _TEMPO_SAIDA_DOMESTICO,
+            'aeronave': aeronave,
+            'capacidade_estimada': capacidade,
+            'hora_estimada': dt_eta.strftime('%H:%M') if dt_eta else '—',
+            'data_estimada': dt_eta.strftime('%d/%m') if dt_eta else '',
+            'minutos': minutos,
+            'quando': _quando(minutos) if minutos is not None else '',
+            'restante_km': distancia,
+            'status': _STATUS_AIRLABS.get(status_raw) or 'No ar',
+            'status_raw': status_raw,
+        })
+
+    voos.sort(key=lambda v: (
+        v['ts'] == 0,
+        v['ts'] or 0,
+        v['restante_km'] if v['restante_km'] is not None else 99999,
+        v['voo'],
+    ))
+    return voos, sum(v['capacidade_estimada'] or 0 for v in voos)
+
+
+def _obter_airlabs_ao_vivo(cfg, agenda_voos, agora_utc):
+    payload, atualizado_em = _ler_cache(CHAVE_CACHE_AIRLABS_AO_VIVO)
+    idade_min = None
+    if atualizado_em:
+        idade_min = max(0, int((agora_utc - atualizado_em).total_seconds() // 60))
+
+    resultado = {
+        'ok': False,
+        'erro': None,
+        'aviso': None,
+        'voos': [],
+        'capacidade_total': 0,
+        'fonte': 'AirLabs (fallback)',
+        'do_cache': True,
+        'idade_min': idade_min,
+    }
+
+    if payload is not None and idade_min is not None and idade_min < cfg['ao_vivo_cache_minutos']:
+        voos, capacidade = _normalizar_airlabs_ao_vivo(payload, agenda_voos)
+        resultado.update({'ok': True, 'voos': voos, 'capacidade_total': capacidade})
+        return resultado
+
+    chave_api = cfg.get('airlabs_key')
+    if not chave_api:
+        if payload is not None:
+            voos, capacidade = _normalizar_airlabs_ao_vivo(payload, agenda_voos)
+            resultado.update({
+                'ok': True, 'voos': voos, 'capacidade_total': capacidade,
+                'aviso': 'AIRLABS_API_KEY não configurada para atualizar o fallback ao vivo; exibindo último cache.',
+            })
+        else:
+            resultado['erro'] = 'AIRLABS_API_KEY não configurada para o fallback ao vivo.'
+        return resultado
+
+    usadas = _contar_requisicoes(agora_utc)
+    if usadas >= cfg['limite_mensal']:
+        msg = (
+            f'Limite mensal de consultas à AirLabs atingido ({usadas}/{cfg["limite_mensal"]}); '
+            'não foi possível atualizar o fallback ao vivo.'
+        )
+        if payload is not None:
+            voos, capacidade = _normalizar_airlabs_ao_vivo(payload, agenda_voos)
+            resultado.update({'ok': True, 'voos': voos, 'capacidade_total': capacidade, 'aviso': msg})
+        else:
+            resultado['erro'] = msg
+        return resultado
+
+    try:
+        novo = _baixar_airlabs_ao_vivo(chave_api)
+        _gravar_cache(CHAVE_CACHE_AIRLABS_AO_VIVO, novo, agora_utc)
+        voos, capacidade = _normalizar_airlabs_ao_vivo(novo, agenda_voos)
+        resultado.update({
+            'ok': True, 'voos': voos, 'capacidade_total': capacidade,
+            'do_cache': False, 'idade_min': 0,
+        })
+    except Exception as exc:
+        if payload is not None:
+            voos, capacidade = _normalizar_airlabs_ao_vivo(payload, agenda_voos)
+            resultado.update({
+                'ok': True, 'voos': voos, 'capacidade_total': capacidade,
+                'aviso': f'Falha ao atualizar o fallback ao vivo: {exc}',
+            })
+        else:
+            resultado['erro'] = str(exc) or 'Falha ao consultar voos ao vivo na AirLabs.'
     return resultado
 
 
@@ -725,7 +945,24 @@ def obter_painel_voos(forcar=False):
     cfg = _config()
 
     airlabs = _obter_airlabs(bool(forcar), agora_utc, cfg)
-    planedata = _obter_planedata()
+    planedata = _obter_planedata(cfg)
+    if not planedata.get('ok'):
+        erro_planedata = planedata.get('erro') or 'planedata.io indisponível'
+        fallback = _obter_airlabs_ao_vivo(cfg, airlabs.get('voos', []), agora_utc)
+        if fallback.get('ok'):
+            aviso = (
+                'planedata.io indisponível no servidor '
+                f'({erro_planedata}). Exibindo voos ao vivo pelo fallback da AirLabs '
+                '(consome cota).'
+            )
+            if fallback.get('aviso'):
+                aviso = f'{aviso} {fallback["aviso"]}'
+            fallback['aviso'] = aviso
+            fallback['erro'] = None
+        else:
+            erro_fallback = fallback.get('erro') or 'sem resposta'
+            fallback['erro'] = f'{erro_planedata} Fallback ao vivo da AirLabs: {erro_fallback}'
+        planedata = fallback
     clima = _obter_clima()
 
     # Cruza os voos rastreados ao vivo (planedata) com a grade (AirLabs)
